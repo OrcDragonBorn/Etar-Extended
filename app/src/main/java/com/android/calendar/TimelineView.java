@@ -11,6 +11,7 @@
  */
 package com.android.calendar;
 
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Canvas;
@@ -32,10 +33,13 @@ import android.view.GestureDetector;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.OverScroller;
 
 import com.android.calendar.calendarcommon2.Time;
 import com.android.calendar.theme.DynamicThemeKt;
+
+import ws.xsoh.etar.R;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -128,6 +132,12 @@ public class TimelineView extends View {
     private float mScaleStartHourHeight;
     private double mFlingBaseDay;
     private boolean mFlingX;
+
+    // Pulling past 24:00 (or above 00:00) moves every column one day forward (or back)
+    private static final float DAY_SWITCH_PULL_DP = 90f;
+    private float mDayOverpull = 0;
+    private boolean mDaySwitchTriggered = false;
+    private ValueAnimator mDayAnimator;
 
     private final Runnable mMinuteTick = new Runnable() {
         @Override
@@ -524,6 +534,9 @@ public class TimelineView extends View {
 
         // ---- Header and all-day strip ----
         drawHeader(canvas, firstDay, lastDay, dayW, today, width);
+
+        // ---- "Next day" / "Previous day" hint while pulling past the end of the day ----
+        drawDayPullHint(canvas, width, height);
     }
 
     private void drawSegment(Canvas canvas, Segment s, float dayLeft, float dayW, int height) {
@@ -556,16 +569,20 @@ public class TimelineView extends View {
 
         if (s.layout == null || s.layoutWidth != textW || s.layoutCompact != compact) {
             SpannableStringBuilder b = new SpannableStringBuilder();
-            b.append(formatTime(e.startMillis));
-            if (compact) {
-                b.append(" – ").append(formatTime(e.endMillis));
+            if (!compact) {
+                // Tall block: start time first (end time is drawn at the bottom left)
+                b.append(formatTime(e.startMillis)).append("  ");
             }
-            b.append("  ");
             int titleStart = b.length();
             if (e.title != null) {
                 b.append(e.title);
             }
             b.setSpan(new StyleSpan(Typeface.BOLD), titleStart, b.length(), 0);
+            if (compact) {
+                // Short block: the name comes first, the times after it
+                b.append("  ").append(formatTime(e.startMillis))
+                        .append(" \u2013 ").append(formatTime(e.endMillis));
+            }
             if (e.location != null && e.location.length() > 0) {
                 b.append("  ").append(e.location);
             }
@@ -580,7 +597,13 @@ public class TimelineView extends View {
 
         canvas.save();
         canvas.clipRect(left, top, right, bottom);
-        canvas.translate(left + pad, top + pad);
+        if (compact) {
+            // Short block: keep the text centered between the top and bottom edge
+            float textTop = top + (bottom - top - s.layout.getHeight()) / 2f;
+            canvas.translate(left + pad, textTop);
+        } else {
+            canvas.translate(left + pad, top + pad);
+        }
         s.layout.draw(canvas);
         canvas.restore();
 
@@ -725,6 +748,8 @@ public class TimelineView extends View {
         if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
             mScroller.forceFinished(true);
             mScrollAxis = AXIS_NONE;
+            mDaySwitchTriggered = false;
+            mDayOverpull = 0;
         }
         mScaleDetector.onTouchEvent(ev);
         if (!mScaling) {
@@ -733,6 +758,10 @@ public class TimelineView extends View {
         if (ev.getActionMasked() == MotionEvent.ACTION_UP
                 || ev.getActionMasked() == MotionEvent.ACTION_CANCEL) {
             savePrefs();
+            if (mDayOverpull != 0) {
+                mDayOverpull = 0; // let go before the switch: snap back, stay on this day
+                invalidate();
+            }
         }
         return true;
     }
@@ -766,9 +795,10 @@ public class TimelineView extends View {
             if (mScrollAxis == AXIS_X) {
                 mDayPos += dx / dayWidth();
                 onHorizontalChanged();
-            } else {
+            } else if (!mDaySwitchTriggered) {
                 mScrollY += dy;
                 clampScrollY();
+                handleDayOverpull(dy);
             }
             invalidate();
             return true;
@@ -776,7 +806,7 @@ public class TimelineView extends View {
 
         @Override
         public boolean onFling(MotionEvent e1, MotionEvent e2, float vx, float vy) {
-            if (mScaling) return true;
+            if (mScaling || mDaySwitchTriggered) return true;
             mScroller.forceFinished(true);
             if (mScrollAxis == AXIS_X) {
                 mFlingX = true;
@@ -813,6 +843,79 @@ public class TimelineView extends View {
             int rounded = Math.max(0, Math.min(24 * 60 - 15, (int) (minute / 15) * 15));
             mListener.onEmptySlotLongPressed(millisForDayMinute(day, rounded));
         }
+    }
+
+    private float maxScrollY() {
+        return Math.max(0, 24 * mHourHeight - gridHeight());
+    }
+
+    /** Pulling on at the end (or start) of the day stays "stuck" a bit, then changes day. */
+    private void handleDayOverpull(float dy) {
+        float max = maxScrollY();
+        boolean atBottom = mScrollY >= max - 0.5f;
+        boolean atTop = mScrollY <= 0.5f;
+        if (atBottom && (dy > 0 || mDayOverpull > 0)) {
+            mDayOverpull = Math.max(0, mDayOverpull + dy);
+        } else if (atTop && (dy < 0 || mDayOverpull < 0)) {
+            mDayOverpull = Math.min(0, mDayOverpull + dy);
+        } else {
+            mDayOverpull = 0;
+        }
+        if (Math.abs(mDayOverpull) >= DAY_SWITCH_PULL_DP * mDensity) {
+            switchDay(mDayOverpull > 0);
+        }
+    }
+
+    /** Moves every column one day forward or back, with a short slide. */
+    private void switchDay(boolean forward) {
+        mDaySwitchTriggered = true;
+        mDayOverpull = 0;
+        mScroller.forceFinished(true);
+        if (mDayAnimator != null) {
+            mDayAnimator.cancel();
+        }
+        final double from = mDayPos;
+        final double to = Math.round(mDayPos * 1000) / 1000.0 + (forward ? 1 : -1);
+        mScrollY = forward ? 0 : maxScrollY();
+        mDayAnimator = ValueAnimator.ofFloat(0f, 1f);
+        mDayAnimator.setDuration(280);
+        mDayAnimator.setInterpolator(new DecelerateInterpolator());
+        mDayAnimator.addUpdateListener(a -> {
+            float f = (float) a.getAnimatedValue();
+            mDayPos = from + (to - from) * f;
+            onHorizontalChanged();
+            invalidate();
+        });
+        mDayAnimator.start();
+    }
+
+    private void drawDayPullHint(Canvas canvas, int width, int height) {
+        if (mDayOverpull == 0) return;
+        float progress = Math.min(1f, Math.abs(mDayOverpull) / (DAY_SWITCH_PULL_DP * mDensity));
+        String text = getContext().getString(mDayOverpull > 0
+                ? R.string.timeline_next_day : R.string.timeline_previous_day);
+        mSmallTextPaint.setTypeface(Typeface.DEFAULT_BOLD);
+        float tw = mSmallTextPaint.measureText(text);
+        Paint.FontMetrics fm = mSmallTextPaint.getFontMetrics();
+        float th = fm.descent - fm.ascent;
+        float boxW = tw + th * 1.6f;
+        float boxH = th * 1.8f;
+        float cx = mHoursWidth + (width - mHoursWidth) / 2f;
+        float boxTop = mDayOverpull > 0
+                ? height - boxH - 12 * mDensity
+                : gridTop() + 12 * mDensity;
+        int alpha = (int) (255 * progress);
+        mPaint.setStyle(Paint.Style.FILL);
+        mPaint.setColor(mHourLabelColor);
+        mPaint.setAlpha((int) (alpha * 0.9f));
+        mRectF.set(cx - boxW / 2f, boxTop, cx + boxW / 2f, boxTop + boxH);
+        canvas.drawRoundRect(mRectF, boxH / 2f, boxH / 2f, mPaint);
+        mPaint.setAlpha(255);
+        mSmallTextPaint.setColor(mBgColor);
+        mSmallTextPaint.setAlpha(alpha);
+        canvas.drawText(text, cx - tw / 2f, boxTop + (boxH - th) / 2f - fm.ascent, mSmallTextPaint);
+        mSmallTextPaint.setAlpha(255);
+        mSmallTextPaint.setTypeface(Typeface.DEFAULT);
     }
 
     private Event findEventAt(float x, float y) {

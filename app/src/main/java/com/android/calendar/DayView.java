@@ -134,6 +134,10 @@ public class DayView extends View implements View.OnCreateContextMenuListener,
     private static int MIN_Y_SPAN = 100;
 
     private boolean mOnFlingCalled;
+    // Etar Extended: pulling past 00:00 / 24:00 in the daily view goes to the previous/next day
+    private static final int DAY_SWITCH_PULL_DP = 90;
+    private float mDayOverpull = 0;
+    private boolean mDaySwitchTriggered = false;
     private boolean mStartingScroll = false;
     protected boolean mPaused = true;
     private Handler mHandler;
@@ -2925,13 +2929,12 @@ public class DayView extends View implements View.OnCreateContextMenuListener,
                 || (showTimes && mLayoutCompact[i] != compact)) {
             SpannableStringBuilder bob = new SpannableStringBuilder();
             if (showTimes) {
-                bob.append(formatEventTime(event.startMillis));
-                if (compact) {
-                    bob.append(" \u2013 ");
-                    bob.append(formatEventTime(event.endMillis));
-                }
-                bob.append("  ");
                 mLayoutCompact[i] = compact;
+                if (!compact) {
+                    // Tall block: start time first, end time is drawn at the bottom left
+                    bob.append(formatEventTime(event.startMillis));
+                    bob.append("  ");
+                }
             }
             if (event.title != null) {
                 int titleStart = bob.length();
@@ -2940,6 +2943,14 @@ public class DayView extends View implements View.OnCreateContextMenuListener,
                 bob.setSpan(new StyleSpan(android.graphics.Typeface.BOLD), titleStart,
                             bob.length(), 0);
                 bob.append(' ');
+            }
+            if (showTimes && compact) {
+                // Etar Extended: short block -> the name comes first, the times after it
+                bob.append(' ');
+                bob.append(formatEventTime(event.startMillis));
+                bob.append(" \u2013 ");
+                bob.append(formatEventTime(event.endMillis));
+                bob.append("  ");
             }
             if (event.location != null) {
                 bob.append(drawTextSanitizer(event.location.toString(),
@@ -3294,12 +3305,14 @@ public class DayView extends View implements View.OnCreateContextMenuListener,
                 continue;
             }
             StaticLayout layout = getEventLayout(mLayouts, i, event, eventTextPaint, r);
+            // Decide once, before r is changed below: is this block too short for two lines?
+            boolean compactBlock = isCompactEventRect(r, eventTextPaint);
 
             // Remember the text area before drawEventText changes r, so the end time
             // can be drawn at the bottom left of the block afterwards
             boolean drawEndTime = !event.allDay && layout != null
                     && r.width() >= MIN_CELL_WIDTH_FOR_TEXT
-                    && !isCompactEventRect(r, eventTextPaint);
+                    && !compactBlock;
             int endTimeX = r.left;
             int endTimeBottom = r.bottom;
             if (drawEndTime) {
@@ -3307,9 +3320,17 @@ public class DayView extends View implements View.OnCreateContextMenuListener,
                 r.bottom -= (int) Math.ceil(eventTextPaint.getFontSpacing());
             }
 
+            // Etar Extended: short (compact) blocks get their text centered vertically in the
+            // whole block instead of a fixed gap at the top
+            boolean centerText = !event.allDay && layout != null && compactBlock;
+            if (centerText) {
+                r.top -= EVENT_TEXT_TOP_MARGIN;
+                r.bottom += EVENT_TEXT_BOTTOM_MARGIN;
+            }
+
             // TODO: not sure why we are 4 pixels off
             drawEventText(layout, r, canvas, mViewStartY + 4, mViewStartY + mViewHeight
-                    - DAY_HEADER_HEIGHT - mAlldayHeight, false);
+                    - DAY_HEADER_HEIGHT - mAlldayHeight, centerText);
 
             // Only draw the end time while its line is inside the visible grid
             if (drawEndTime && endTimeBottom <= viewEndY
@@ -3767,6 +3788,12 @@ public class DayView extends View implements View.OnCreateContextMenuListener,
             }
         }
 
+        // Etar Extended: when centering, show the first line even if the block is a bit
+        // shorter than it (it stays centered and is cut evenly at the top and bottom)
+        if (center && totalLineHeight == 0 && lineCount > 0) {
+            totalLineHeight = eventLayout.getLineBottom(0);
+        }
+
         // + 2 is small workaround when the font is slightly bigger then the rect. This will
         // still allow the text to be shown without overflowing into the other all day rects.
         if (totalLineHeight == 0 || rect.top > bottom || rect.top + totalLineHeight + 2 < top) {
@@ -3780,8 +3807,9 @@ public class DayView extends View implements View.OnCreateContextMenuListener,
         canvas.translate(rect.left, rect.top + padding);
         rect.left = 0;
         rect.right = width;
-        rect.top = 0;
-        rect.bottom = totalLineHeight;
+        // Never draw outside the block itself
+        rect.top = Math.max(0, -padding);
+        rect.bottom = Math.min(totalLineHeight, height - padding);
 
         // There's a bug somewhere. If this rect is outside of a previous
         // cliprect, this becomes a no-op. What happens is that the text draw
@@ -4163,6 +4191,9 @@ public class DayView extends View implements View.OnCreateContextMenuListener,
     }
 
     private void doScroll(MotionEvent e1, MotionEvent e2, float deltaX, float deltaY) {
+        if (mDaySwitchTriggered) {
+            return; // this finger already moved us to another day
+        }
         cancelAnimation();
         if (mStartingScroll) {
             mInitialScrollX = 0;
@@ -4257,11 +4288,56 @@ public class DayView extends View implements View.OnCreateContextMenuListener,
                 mRecalCenterHour = false;
             }
             computeFirstHour();
+            if (mNumDays == 1) {
+                handleDayOverpull(deltaY);
+                if (mDaySwitchTriggered) {
+                    return;
+                }
+            }
         }
 
         mScrolling = true;
 
         invalidate();
+    }
+
+    // Etar Extended: keeps pulling past the end (or start) of the day "stuck" for a short
+    // distance, then switches to the next (or previous) day.
+    private void handleDayOverpull(float deltaY) {
+        boolean atBottom = mViewStartY >= mMaxViewStartY;
+        boolean atTop = mViewStartY <= 0;
+        if (atBottom && (deltaY > 0 || mDayOverpull > 0)) {
+            mDayOverpull = Math.max(0, mDayOverpull + deltaY);
+        } else if (atTop && (deltaY < 0 || mDayOverpull < 0)) {
+            mDayOverpull = Math.min(0, mDayOverpull + deltaY);
+        } else {
+            mDayOverpull = 0;
+        }
+        float threshold = DAY_SWITCH_PULL_DP * (mScale > 0 ? mScale : 1);
+        if (Math.abs(mDayOverpull) >= threshold) {
+            switchDayFromPull(mDayOverpull > 0);
+        }
+    }
+
+    private void switchDayFromPull(boolean forward) {
+        mDaySwitchTriggered = true;
+        mDayOverpull = 0;
+        mEdgeEffectTop.onRelease();
+        mEdgeEffectBottom.onRelease();
+        mTouchMode = TOUCH_MODE_INITIAL_STATE;
+        mScrolling = false;
+        int maxStartY = Math.max(0, mMaxViewStartY);
+        DayView next = (DayView) switchViews(forward, 0, mViewWidth, 0);
+        if (forward) {
+            // Next day: start at the top (00:00)
+            next.setFirstVisibleHour(0);
+            next.mViewStartY = 0;
+        } else {
+            // Previous day: start at the bottom (late evening)
+            next.mViewStartY = maxStartY;
+            next.computeFirstHour();
+        }
+        next.invalidate();
     }
 
     private float getAverageY(MotionEvent me) {
@@ -4288,6 +4364,9 @@ public class DayView extends View implements View.OnCreateContextMenuListener,
     }
 
     private void doFling(MotionEvent e1, MotionEvent e2, float velocityX, float velocityY) {
+        if (mDaySwitchTriggered) {
+            return; // this finger already moved us to another day
+        }
         cancelAnimation();
 
         eventClickCleanup();
@@ -4456,6 +4535,8 @@ public class DayView extends View implements View.OnCreateContextMenuListener,
         switch (action) {
             case MotionEvent.ACTION_DOWN:
                 mStartingScroll = true;
+                mDaySwitchTriggered = false;
+                mDayOverpull = 0;
                 if (DEBUG) {
                     Log.e(TAG, "ACTION_DOWN ev.getDownTime = " + ev.getDownTime() + " Cnt="
                             + ev.getPointerCount());

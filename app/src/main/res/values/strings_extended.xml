@@ -2,4 +2,6 @@
 <resources>
     <!-- Etar Extended -->
     <string name="timeline_view" translatable="false">Timeline</string>
+    <string name="timeline_next_day" translatable="false">Next day</string>
+    <string name="timeline_previous_day" translatable="false">Previous day</string>
 </resources>
