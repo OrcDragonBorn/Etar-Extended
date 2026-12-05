@@ -11,6 +11,39 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+      - name: Apply show-times change
+        run: |
+          cat > show-times.patch <<'EOF'
+          diff --git a/app/src/main/java/com/android/calendar/DayView.java b/app/src/main/java/com/android/calendar/DayView.java
+          index 3945ebc..e1780ae 100644
+          --- a/app/src/main/java/com/android/calendar/DayView.java
+          +++ b/app/src/main/java/com/android/calendar/DayView.java
+          @@ -2854,10 +2854,22 @@ public class DayView extends View implements View.OnCreateContextMenuListener,
+                   // re-layout of events at min height)
+                   if (layout == null || r.width() != layout.getWidth()) {
+                       SpannableStringBuilder bob = new SpannableStringBuilder();
+          +            // Show the start and end time before the title of timed events,
+          +            // on the same line so short (15-20 min) blocks still show both
+          +            if (!event.allDay) {
+          +                int timeFlags = DateUtils.FORMAT_SHOW_TIME;
+          +                if (DateFormat.is24HourFormat(mContext)) {
+          +                    timeFlags |= DateUtils.FORMAT_24HOUR;
+          +                }
+          +                bob.append(Utils.formatDateRange(mContext, event.startMillis, event.endMillis,
+          +                        timeFlags));
+          +                bob.append("  ");
+          +            }
+                       if (event.title != null) {
+          +                int titleStart = bob.length();
+                           // MAX - 1 since we add a space
+                           bob.append(drawTextSanitizer(event.title.toString(), MAX_EVENT_TEXT_LEN - 1));
+          -                bob.setSpan(new StyleSpan(android.graphics.Typeface.BOLD), 0,
+          +                bob.setSpan(new StyleSpan(android.graphics.Typeface.BOLD), titleStart,
+                                       bob.length(), 0);
+                           bob.append(' ');
+                       }
+          EOF
+          git apply --ignore-whitespace show-times.patch
       - name: set up JDK 25
         uses: actions/setup-java@v6
         with:
