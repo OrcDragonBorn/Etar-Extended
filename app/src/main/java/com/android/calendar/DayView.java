@@ -174,8 +174,8 @@ public class DayView extends View implements View.OnCreateContextMenuListener,
     // Make this visible within the package for more informative debugging
     Time mBaseDate;
     private Time mCurrentTime;
-    //Update the current time line every five minutes if the window is left open that long
-    private static final int UPDATE_CURRENT_TIME_DELAY = 300000;
+    // Etar Extended: update the current time line (and its time label) every minute
+    private static final int UPDATE_CURRENT_TIME_DELAY = 60000;
     private final UpdateCurrentTime mUpdateCurrentTime = new UpdateCurrentTime();
     private int mTodayJulianDay;
 
@@ -2268,7 +2268,50 @@ public class DayView extends View implements View.OnCreateContextMenuListener,
         }
         canvas.restore();
         drawHours(mRect, canvas, mPaint);
+        drawCurrentTimeLabel(canvas, mPaint);
         canvas.restore();
+    }
+
+    // Etar Extended: shows the current time in a red pill on the red "now" line,
+    // in the hours column. Daily view only, and only when today is shown.
+    private void drawCurrentTimeLabel(Canvas canvas, Paint p) {
+        if (mNumDays != 1 || mFirstJulianDay != mTodayJulianDay) {
+            return;
+        }
+        // Same position as the red line drawn in doDraw()
+        int lineY = mCurrentTime.getHour() * (mCellHeight + HOUR_GAP)
+                + ((mCurrentTime.getMinute() * mCellHeight) / 60) + 1;
+
+        p.setTextSize(HOURS_TEXT_SIZE);
+        p.setTypeface(Typeface.DEFAULT_BOLD);
+        p.setTextAlign(Align.LEFT);
+        p.setAntiAlias(true);
+        p.setStyle(Style.FILL);
+
+        String text = formatEventTime(System.currentTimeMillis());
+        float textWidth = p.measureText(text);
+        Paint.FontMetrics fm = p.getFontMetrics();
+        float textHeight = fm.descent - fm.ascent;
+        float padY = textHeight * 0.2f;
+        float padX = textHeight * 0.3f;
+        float boxHeight = textHeight + 2 * padY;
+        float boxWidth = Math.max(mHoursWidth - 2, textWidth + 2 * padX);
+        float boxTop = lineY - boxHeight / 2f;
+        float boxBottom = boxTop + boxHeight;
+
+        // Only draw while the whole label is inside the visible grid
+        int viewEndY = mViewStartY + mViewHeight - DAY_HEADER_HEIGHT - mAlldayHeight;
+        if (boxTop < mViewStartY || boxBottom > viewEndY) {
+            p.setTypeface(Typeface.DEFAULT);
+            return;
+        }
+
+        p.setColor(0xFFFF0000); // same red as the current time line
+        canvas.drawRoundRect(0, boxTop, boxWidth, boxBottom,
+                boxHeight / 2f, boxHeight / 2f, p);
+        p.setColor(0xFFFFFFFF);
+        canvas.drawText(text, (boxWidth - textWidth) / 2f, boxTop + padY - fm.ascent, p);
+        p.setTypeface(Typeface.DEFAULT);
     }
 
     private void drawAfterScroll(Canvas canvas) {
@@ -5041,7 +5084,7 @@ public class DayView extends View implements View.OnCreateContextMenuListener,
         public void run() {
             long currentTime = System.currentTimeMillis();
             mCurrentTime.set(currentTime);
-            //% causes update to occur on 5 minute marks (11:10, 11:15, 11:20, etc.)
+            //% causes update to occur at the start of each minute
             if (!DayView.this.mPaused) {
                 mHandler.postDelayed(mUpdateCurrentTime, UPDATE_CURRENT_TIME_DELAY
                         - (currentTime % UPDATE_CURRENT_TIME_DELAY));
