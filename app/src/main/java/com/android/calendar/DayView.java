@@ -319,6 +319,10 @@ public class DayView extends View implements View.OnCreateContextMenuListener,
     private ArrayList<Integer> mVisibleEventIndices = new ArrayList<Integer>();
     private ArrayList<Event> mAllDayEvents = new ArrayList<Event>();
     private StaticLayout[] mLayouts = null;
+    // For each layout in mLayouts: true if it was built in "compact" mode
+    // (block too short for two lines, so start and end time share the first line)
+    private boolean[] mLayoutCompact = null;
+    private final TextPaint mEndTimePaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private StaticLayout[] mAllDayLayouts = null;
     private int mSelectionDay;        // Julian day
     private int mSelectionHour;
@@ -2069,6 +2073,7 @@ public class DayView extends View implements View.OnCreateContextMenuListener,
                 // New events, new layouts
                 if (mLayouts == null || mLayouts.length < events.size()) {
                     mLayouts = new StaticLayout[events.size()];
+                    mLayoutCompact = new boolean[events.size()];
                 } else {
                     Arrays.fill(mLayouts, null);
                 }
@@ -2839,6 +2844,20 @@ public class DayView extends View implements View.OnCreateContextMenuListener,
         return true;
     }
 
+    // A block is "compact" when it has no room for two lines of text
+    private boolean isCompactEventRect(Rect r, Paint paint) {
+        return r.height() < 2 * paint.getFontSpacing();
+    }
+
+    // Formats a single time (e.g. "10:30"), following the phone's 12/24-hour setting
+    private String formatEventTime(long millis) {
+        int flags = DateUtils.FORMAT_SHOW_TIME;
+        if (DateFormat.is24HourFormat(mContext)) {
+            flags |= DateUtils.FORMAT_24HOUR;
+        }
+        return Utils.formatDateRange(mContext, millis, millis, flags);
+    }
+
     /**
      * Return the layout for a numbered event. Create it if not already existing
      */
@@ -2849,15 +2868,32 @@ public class DayView extends View implements View.OnCreateContextMenuListener,
         }
 
         StaticLayout layout = layouts[i];
+        // Timed events in the day/week grid show their start time at the top left
+        // and their end time at the bottom left. If the block is too short for
+        // two lines ("compact"), both times go on the first line instead.
+        boolean showTimes = !event.allDay && layouts == mLayouts && mLayoutCompact != null
+                && i < mLayoutCompact.length;
+        boolean compact = showTimes && isCompactEventRect(r, paint);
         // Check if we have already initialized the StaticLayout and that
         // the width hasn't changed (due to vertical resizing which causes
         // re-layout of events at min height)
-        if (layout == null || r.width() != layout.getWidth()) {
+        if (layout == null || r.width() != layout.getWidth()
+                || (showTimes && mLayoutCompact[i] != compact)) {
             SpannableStringBuilder bob = new SpannableStringBuilder();
+            if (showTimes) {
+                bob.append(formatEventTime(event.startMillis));
+                if (compact) {
+                    bob.append(" \u2013 ");
+                    bob.append(formatEventTime(event.endMillis));
+                }
+                bob.append("  ");
+                mLayoutCompact[i] = compact;
+            }
             if (event.title != null) {
+                int titleStart = bob.length();
                 // MAX - 1 since we add a space
                 bob.append(drawTextSanitizer(event.title.toString(), MAX_EVENT_TEXT_LEN - 1));
-                bob.setSpan(new StyleSpan(android.graphics.Typeface.BOLD), 0,
+                bob.setSpan(new StyleSpan(android.graphics.Typeface.BOLD), titleStart,
                             bob.length(), 0);
                 bob.append(' ');
             }
@@ -3214,9 +3250,34 @@ public class DayView extends View implements View.OnCreateContextMenuListener,
                 continue;
             }
             StaticLayout layout = getEventLayout(mLayouts, i, event, eventTextPaint, r);
+
+            // Remember the text area before drawEventText changes r, so the end time
+            // can be drawn at the bottom left of the block afterwards
+            boolean drawEndTime = !event.allDay && layout != null
+                    && r.width() >= MIN_CELL_WIDTH_FOR_TEXT
+                    && !isCompactEventRect(r, eventTextPaint);
+            int endTimeX = r.left;
+            int endTimeBottom = r.bottom;
+            if (drawEndTime) {
+                // Keep the title out of the last line, which holds the end time
+                r.bottom -= (int) Math.ceil(eventTextPaint.getFontSpacing());
+            }
+
             // TODO: not sure why we are 4 pixels off
             drawEventText(layout, r, canvas, mViewStartY + 4, mViewStartY + mViewHeight
                     - DAY_HEADER_HEIGHT - mAlldayHeight, false);
+
+            // Only draw the end time while its line is inside the visible grid
+            if (drawEndTime && endTimeBottom <= viewEndY
+                    && endTimeBottom - eventTextPaint.getFontSpacing() >= mViewStartY) {
+                mEndTimePaint.set(eventTextPaint);
+                mEndTimePaint.setStrikeThruText(false);
+                mEndTimePaint.setColor(
+                        Utils.getAdaptiveTextColor(mContext, mEventTextColor, event.color));
+                mEndTimePaint.setAlpha(mEventsAlpha);
+                canvas.drawText(formatEventTime(event.endMillis), endTimeX,
+                        endTimeBottom - mEndTimePaint.descent(), mEndTimePaint);
+            }
         }
         eventTextPaint.setAlpha(alpha);
 

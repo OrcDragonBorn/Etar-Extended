@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Launcher name of this custom build, so it can be told apart from normal Etar -->
+    <string name="standalone_app_label" translatable="false">Etar Extended</string>
+</resources>

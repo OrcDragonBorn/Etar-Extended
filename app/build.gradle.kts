@@ -11,7 +11,20 @@ kotlin {
     jvmToolchain(21)
 }
 
+// Etar Extended: build number from GitHub Actions (0 for local builds)
+val extBuildNumber: Int = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0
+
 android {
+	// Etar Extended: one fixed key for every build, so a new build installs over the old one
+	signingConfigs {
+		create("extended") {
+			storeFile = rootProject.file("keystore/etar-extended.keystore")
+			storePassword = "android"
+			keyAlias = "etarextended"
+			keyPassword = "android"
+		}
+	}
+
 	namespace = "ws.xsoh.etar"
 	testNamespace = "com.android.calendar.tests"
 	compileSdk = 37
@@ -19,8 +32,9 @@ android {
 	defaultConfig {
 		minSdk = 24
 		targetSdk = 37
-		versionCode = 58
-		versionName = "1.0.58"
+		// Etar Extended: every GitHub build gets a higher version, so phones see it as an update
+		versionCode = 100000 + extBuildNumber
+		versionName = "1.0.58-ext.$extBuildNumber"
 		applicationId = "ws.xsoh.etar"
 		testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 	}
@@ -38,6 +52,7 @@ android {
 
 		debug {
 			isMinifyEnabled = false
+			signingConfig = signingConfigs.getByName("extended")
 
 			applicationIdSuffix = ".debug"
 			resValue(
