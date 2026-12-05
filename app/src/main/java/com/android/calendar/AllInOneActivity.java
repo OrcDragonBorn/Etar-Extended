@@ -1014,6 +1014,11 @@ public class AllInOneActivity extends AbstractCalendarActivity implements EventH
             if (mCurrentView != ViewType.WEEK) {
                 switchToView(ViewType.WEEK);
             }
+        } else if (itemId == R.id.timeline_menu_item) {
+            // Etar Extended: the Timeline is its own screen; don't mark it as the current view
+            startActivity(new Intent(this, TimelineActivity.class));
+            mDrawerLayout.closeDrawers();
+            return false;
         } else if (itemId == R.id.month_menu_item) {
             if (mCurrentView != ViewType.MONTH) {
                 mController.sendEvent(this, EventType.GO_TO, null, null, -1, ViewType.MONTH);

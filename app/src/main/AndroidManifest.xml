@@ -98,6 +98,12 @@
         <activity android:name="com.android.calendar.AboutActivity">
         </activity>
 
+        <!-- Etar Extended: Timeline screen -->
+        <activity android:name="com.android.calendar.TimelineActivity"
+            android:exported="false"
+            android:parentActivityName="com.android.calendar.AllInOneActivity">
+        </activity>
+
         <activity android:name="com.android.calendar.EventInfoActivity"
             android:exported="true"
             android:parentActivityName="com.android.calendar.AllInOneActivity">

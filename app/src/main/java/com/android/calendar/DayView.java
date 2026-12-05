@@ -129,7 +129,8 @@ public class DayView extends View implements View.OnCreateContextMenuListener,
     private static final int MENU_EVENT_DELETE = 8;
 
     private static int DEFAULT_CELL_HEIGHT = 64;
-    private static int MAX_CELL_HEIGHT = 150;
+    // Etar Extended: allow zooming in much further (was 150)
+    private static int MAX_CELL_HEIGHT = 480;
     private static int MIN_Y_SPAN = 100;
 
     private boolean mOnFlingCalled;

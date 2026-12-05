@@ -10,6 +10,11 @@
             android:id="@+id/week_menu_item"
             android:icon="@drawable/outline_calendar_view_week"
             android:title="@string/week_view" />
+        <!-- Etar Extended: opens the Timeline screen -->
+        <item
+            android:id="@+id/timeline_menu_item"
+            android:icon="@drawable/outline_calendar_view_week"
+            android:title="@string/timeline_view" />
         <item
             android:id="@+id/month_menu_item"
             android:icon="@drawable/outline_calendar_view_month"
